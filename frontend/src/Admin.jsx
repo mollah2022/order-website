@@ -69,8 +69,23 @@ function Login({ onLogin, isDark, toggleTheme }) {
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({ username, password }),
       })
-      const data = await res.json()
-      if (!res.ok) throw new Error(data.detail || 'Login failed')
+      const responseText = await res.text()
+      let data
+      try {
+        data = responseText ? JSON.parse(responseText) : null
+      } catch {
+        throw new Error(`Login service returned an invalid response (HTTP ${res.status}). Please try again.`)
+      }
+      if (!res.ok) {
+        throw new Error(
+          typeof data?.detail === 'string'
+            ? data.detail
+            : `Login failed (HTTP ${res.status}). Please try again.`
+        )
+      }
+      if (!data?.access_token) {
+        throw new Error('Login service did not return an access token. Please try again.')
+      }
       onLogin(data.access_token)
     } catch (err) {
       setError(err.message)
