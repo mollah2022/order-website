@@ -15,10 +15,21 @@ A product ordering website with a React frontend, FastAPI backend, and PostgreSQ
 The shop is available at `http://localhost/`, and the admin dashboard is at
 `http://localhost/admin`.
 
-The admin dashboard lets you manage orders, products, stock, and delivery areas.
-You can add areas, change their names and fees, and disable or re-enable them.
-Active areas appear in checkout, and their configured fees are included in new
-order totals.
+The admin dashboard lets you manage orders, products, stock, electronics
+categories, product galleries (up to four images), and delivery areas. The
+storefront home page focuses on category browsing and product discovery; product
+details open in a gallery view, and delivery information is collected on the
+separate checkout screen. Electronics and home-appliance categories are
+suggested in Admin. You can add delivery areas, change their names and fees,
+and disable or re-enable them. Active areas appear in checkout, and their
+configured fees are included in new order totals.
+Products can be permanently deleted from Admin; existing order records retain
+their saved product name and price.
+
+On an existing database, the backend adds the product category and image gallery
+columns during startup, preserving each existing primary product image.
+Existing products are assigned to `Other` until you update their category in
+Admin → Products.
 
 The storefront and admin dashboard follow the device color theme by default.
 Use the theme toggle to switch modes; the selected preference is saved in the
@@ -26,12 +37,16 @@ browser and shared between both pages.
 
 Order creation times are stored with timezone information and displayed in
 Bangladesh time (Asia/Dhaka) in the admin dashboard.
+The Admin Orders view lists non-delivered orders separately from Delivered
+history; delivered orders remain stored in PostgreSQL.
 
-Product image files are uploaded to Cloudinary; product records and image URLs
-are stored in PostgreSQL. Configure `CLOUDINARY_CLOUD_NAME`,
-`CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET` in `.env`. Existing images
-previously stored in the local Docker upload volume can be migrated from the
-Admin Products page after Cloudinary is configured.
+New product photos selected in Admin are uploaded to Cloudinary when the product
+is saved; additional photos can be added later without replacing existing ones.
+Product records and image URLs are stored in PostgreSQL. Configure
+`CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET` in
+`.env`. Existing images previously stored in the local Docker upload volume,
+including gallery photos, can be migrated from the Admin Products page after
+Cloudinary is configured.
 
 Product stock does not block or change when a customer places an order. Stock is
 deducted when an admin confirms the order; moving it back to pending or

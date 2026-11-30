@@ -3,18 +3,19 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import List, Optional
+from urllib.parse import urlparse
 
 import bcrypt
 import cloudinary
 import cloudinary.uploader
 import psycopg2
-from psycopg2.extras import RealDictCursor
+from psycopg2.extras import Json, RealDictCursor
 from fastapi import FastAPI, HTTPException, Depends, File, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from fastapi.staticfiles import StaticFiles
 from jose import jwt, JWTError
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 DB_HOST = os.getenv("DB_HOST", "db")
 DB_NAME = os.getenv("POSTGRES_DB")
@@ -97,6 +98,17 @@ def create_admin():
     cur.execute("ALTER TABLE admins DROP COLUMN IF EXISTS verification_expires_at")
     cur.execute("ALTER TABLE admins DROP COLUMN IF EXISTS verification_sent_at")
     cur.execute("ALTER TABLE admins ALTER COLUMN username TYPE VARCHAR(50)")
+    cur.execute(
+        "ALTER TABLE products ADD COLUMN IF NOT EXISTS category VARCHAR(100) NOT NULL DEFAULT 'Other'"
+    )
+    cur.execute(
+        "ALTER TABLE products ADD COLUMN IF NOT EXISTS image_urls JSONB NOT NULL DEFAULT '[]'::jsonb"
+    )
+    cur.execute(
+        """UPDATE products SET image_urls=jsonb_build_array(image_url)
+           WHERE image_url IS NOT NULL AND image_url <> ''
+             AND image_urls='[]'::jsonb"""
+    )
     cur.execute(
         """CREATE TABLE IF NOT EXISTS delivery_areas (
                id SERIAL PRIMARY KEY,
@@ -548,32 +560,49 @@ def migrate_product_images(admin: str = Depends(current_admin)):
     cur = conn.cursor()
     try:
         cur.execute(
-            "SELECT id, image_url FROM products WHERE image_url LIKE '/uploads/%' ORDER BY id"
+            """SELECT id, image_url, image_urls FROM products
+               WHERE image_url LIKE '/uploads/%'
+                  OR image_urls::text LIKE '%/uploads/%'
+               ORDER BY id"""
         )
         products = cur.fetchall()
         migrated = 0
         failures = []
         for product in products:
-            filename = Path(product["image_url"]).name
-            image_path = (UPLOAD_DIR / filename).resolve()
-            if image_path.parent != UPLOAD_DIR.resolve() or not image_path.is_file():
-                failures.append({"product_id": product["id"], "reason": "Local image file not found"})
-                continue
-            try:
-                result = cloudinary.uploader.upload(
-                    str(image_path),
-                    folder="order-website/products",
-                    public_id=uuid.uuid4().hex,
-                    resource_type="image",
-                )
-            except cloudinary.exceptions.Error:
-                failures.append({"product_id": product["id"], "reason": "Cloudinary upload failed"})
+            images = product["image_urls"] or ([product["image_url"]] if product["image_url"] else [])
+            cloudinary_images = []
+            product_migrated = 0
+            failed = False
+            for image in images:
+                image_path = urlparse(image).path
+                if not image_path.startswith("/uploads/"):
+                    cloudinary_images.append(image)
+                    continue
+                local_file = (UPLOAD_DIR / Path(image_path).name).resolve()
+                if local_file.parent != UPLOAD_DIR.resolve() or not local_file.is_file():
+                    failures.append({"product_id": product["id"], "reason": "Local image file not found"})
+                    failed = True
+                    break
+                try:
+                    result = cloudinary.uploader.upload(
+                        str(local_file),
+                        folder="order-website/products",
+                        public_id=uuid.uuid4().hex,
+                        resource_type="image",
+                    )
+                except cloudinary.exceptions.Error:
+                    failures.append({"product_id": product["id"], "reason": "Cloudinary upload failed"})
+                    failed = True
+                    break
+                cloudinary_images.append(result["secure_url"])
+                product_migrated += 1
+            if failed:
                 continue
             cur.execute(
-                "UPDATE products SET image_url=%s WHERE id=%s",
-                (result["secure_url"], product["id"]),
+                "UPDATE products SET image_url=%s, image_urls=%s WHERE id=%s",
+                (cloudinary_images[0] if cloudinary_images else None, Json(cloudinary_images), product["id"]),
             )
-            migrated += 1
+            migrated += product_migrated
         conn.commit()
         return {"migrated": migrated, "failed": failures}
     except Exception:
@@ -587,9 +616,32 @@ class ProductIn(BaseModel):
     name: str
     description: Optional[str] = None
     price: float
+    category: str = Field(default="Other", min_length=1, max_length=100)
     image_url: Optional[str] = None
+    image_urls: List[str] = Field(default_factory=list, max_length=4)
     stock: int = 100
     is_active: bool = True
+
+    @field_validator("category")
+    @classmethod
+    def normalize_category(cls, value: str) -> str:
+        category = value.strip()
+        if not category:
+            raise ValueError("Category cannot be empty")
+        return category
+
+    @field_validator("image_urls")
+    @classmethod
+    def clean_image_urls(cls, value: List[str]) -> List[str]:
+        images = [url for url in dict.fromkeys(url.strip() for url in value) if url]
+        if len(images) > 4:
+            raise ValueError("A product can have up to 4 images")
+        return images
+
+
+def product_images(p: ProductIn) -> List[str]:
+    images = p.image_urls or ([p.image_url] if p.image_url else [])
+    return images[:4]
 
 
 @app.get("/api/admin/products")
@@ -607,9 +659,11 @@ def add_product(p: ProductIn, admin: str = Depends(current_admin)):
     conn = get_conn()
     cur = conn.cursor()
     cur.execute(
-        """INSERT INTO products (name, description, price, image_url, stock, is_active)
-           VALUES (%s,%s,%s,%s,%s,%s) RETURNING id""",
-        (p.name, p.description, p.price, p.image_url, p.stock, p.is_active),
+        """INSERT INTO products
+           (name, description, price, category, image_url, image_urls, stock, is_active)
+           VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+        (p.name, p.description, p.price, p.category, (product_images(p) or [None])[0],
+         Json(product_images(p)), p.stock, p.is_active),
     )
     pid = cur.fetchone()["id"]
     conn.commit()
@@ -622,10 +676,32 @@ def edit_product(pid: int, p: ProductIn, admin: str = Depends(current_admin)):
     conn = get_conn()
     cur = conn.cursor()
     cur.execute(
-        """UPDATE products SET name=%s, description=%s, price=%s,
-           image_url=%s, stock=%s, is_active=%s WHERE id=%s""",
-        (p.name, p.description, p.price, p.image_url, p.stock, p.is_active, pid),
+        """UPDATE products SET name=%s, description=%s, price=%s, category=%s,
+           image_url=%s, image_urls=%s, stock=%s, is_active=%s WHERE id=%s""",
+        (p.name, p.description, p.price, p.category,
+         (product_images(p) or [None])[0], Json(product_images(p)),
+         p.stock, p.is_active, pid),
     )
     conn.commit()
     conn.close()
     return {"ok": True}
+
+
+@app.delete("/api/admin/products/{pid}")
+def delete_product(pid: int, admin: str = Depends(current_admin)):
+    conn = get_conn()
+    cur = conn.cursor()
+    try:
+        cur.execute("SELECT id FROM products WHERE id=%s FOR UPDATE", (pid,))
+        if not cur.fetchone():
+            raise HTTPException(404, "Product not found")
+        # Keep historical order lines while removing their link to this product.
+        cur.execute("UPDATE order_items SET product_id=NULL WHERE product_id=%s", (pid,))
+        cur.execute("DELETE FROM products WHERE id=%s", (pid,))
+        conn.commit()
+        return {"ok": True}
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
