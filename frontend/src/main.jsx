@@ -3,6 +3,7 @@ import ReactDOM from 'react-dom/client'
 import App from './app.jsx'
 import Admin from './Admin.jsx'
 import './style.css'
+import './storefront.css'
 
 const isAdmin = window.location.pathname.startsWith('/admin')
 

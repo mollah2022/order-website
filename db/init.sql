@@ -3,7 +3,9 @@ CREATE TABLE products (
     name VARCHAR(200) NOT NULL,
     description TEXT,
     price NUMERIC(10,2) NOT NULL,
+    category VARCHAR(100) NOT NULL DEFAULT 'Other',
     image_url TEXT,
+    image_urls JSONB NOT NULL DEFAULT '[]'::jsonb,
     stock INTEGER DEFAULT 100,
     is_active BOOLEAN DEFAULT TRUE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()

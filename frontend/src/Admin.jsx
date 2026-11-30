@@ -2,6 +2,8 @@ import { useEffect, useState, useCallback } from 'react'
 import './admin.css'
 import useTheme from './useTheme'
 import { apiUrl } from './api'
+import { getProductImages } from './utils/productImages'
+import { DEFAULT_CATEGORIES } from './data/categories'
 
 const STATUSES = ['pending', 'confirmed', 'shipped', 'delivered', 'cancelled']
 const money = (n) => `৳${Number(n).toLocaleString('en-US')}`
@@ -320,7 +322,7 @@ function DeliverySettings({ token, logout }) {
 
 function Orders({ token, logout }) {
   const [orders, setOrders] = useState([])
-  const [filter, setFilter] = useState('all')
+  const [filter, setFilter] = useState('active')
   const [loading, setLoading] = useState(true)
   const [statusError, setStatusError] = useState('')
 
@@ -356,7 +358,10 @@ function Orders({ token, logout }) {
   }
 
   const count = (s) => orders.filter((o) => o.status === s).length
-  const shown = filter === 'all' ? orders : orders.filter((o) => o.status === filter)
+  const activeOrders = orders.filter((o) => o.status !== 'delivered')
+  const shown = filter === 'active'
+    ? activeOrders
+    : orders.filter((o) => o.status === filter)
   const revenue = orders
     .filter((o) => o.status === 'delivered')
     .reduce((s, o) => s + Number(o.total), 0)
@@ -364,21 +369,34 @@ function Orders({ token, logout }) {
   return (
     <>
       <div className="adm-stats">
-        <div className="adm-stat"><small>Total Orders</small><b>{orders.length}</b></div>
+        <div className="adm-stat"><small>Not delivered</small><b>{activeOrders.length}</b></div>
         <div className="adm-stat warn"><small>Pending</small><b>{count('pending')}</b></div>
         <div className="adm-stat"><small>Shipped</small><b>{count('shipped')}</b></div>
         <div className="adm-stat ok"><small>Delivered Revenue</small><b>{money(revenue)}</b></div>
       </div>
 
       <div className="adm-filters">
-        {['all', ...STATUSES].map((s) => (
-          <button key={s} className={filter === s ? 'on' : ''} onClick={() => setFilter(s)}>
-            {s} {s !== 'all' && `(${count(s)})`}
+        {[
+          { key: 'active', label: 'Active orders', count: activeOrders.length },
+          ...STATUSES.filter((status) => status !== 'delivered').map((status) => ({
+            key: status,
+            label: status,
+            count: count(status),
+          })),
+          { key: 'delivered', label: 'Delivered history', count: count('delivered') },
+        ].map(({ key, label, count: statusCount }) => (
+          <button key={key} className={filter === key ? 'on' : ''} onClick={() => setFilter(key)}>
+            {label} ({statusCount})
           </button>
         ))}
         <button className="refresh" onClick={load}>↻ Refresh</button>
       </div>
 
+      {filter === 'delivered' && (
+        <p className="adm-history-note">
+          Delivered orders are kept here as history and remain saved in the database.
+        </p>
+      )}
       {statusError && <p className="adm-error">{statusError}</p>}
       {loading && <p>Loading...</p>}
       {!loading && shown.length === 0 && <p className="adm-muted">No orders found.</p>}
@@ -422,6 +440,7 @@ function Orders({ token, logout }) {
             <select value={o.status} onChange={(e) => changeStatus(o.id, e.target.value)}>
               {STATUSES.map((s) => <option key={s} value={s}>{s}</option>)}
             </select>
+            <span className="adm-muted">Set to cancelled to restore stock; order history stays saved.</span>
           </div>
         </div>
       ))}
@@ -429,7 +448,7 @@ function Orders({ token, logout }) {
   )
 }
 
-const EMPTY = { name: '', description: '', price: '', image_url: '', stock: 100, is_active: true }
+const EMPTY = { name: '', description: '', price: '', category: DEFAULT_CATEGORIES[0], image_url: '', image_urls: [], stock: 100, is_active: true }
 
 async function uploadProductImage(file, token) {
   const body = new FormData()
@@ -445,13 +464,18 @@ async function uploadProductImage(file, token) {
   return data.url
 }
 
+async function uploadProductImages(files, token) {
+  return Promise.all(files.map((file) => uploadProductImage(file, token)))
+}
+
 function Products({ token, logout }) {
   const [products, setProducts] = useState([])
   const [form, setForm] = useState(EMPTY)
   const [editId, setEditId] = useState(null)
-  const [imageFile, setImageFile] = useState(null)
-  const [imagePreview, setImagePreview] = useState('')
+  const [imageFiles, setImageFiles] = useState([])
+  const [imagePreviews, setImagePreviews] = useState([])
   const [msg, setMsg] = useState('')
+  const [msgType, setMsgType] = useState('success')
   const [migratingImages, setMigratingImages] = useState(false)
 
     const copyLink = (p) => {
@@ -490,15 +514,17 @@ function Products({ token, logout }) {
       const result = await api('/api/admin/products/migrate-images', token, {
         method: 'POST',
       })
-      setMsg(
-        result.failed.length
-          ? `Migrated ${result.migrated}; ${result.failed.length} image(s) need attention.`
-          : `Migrated ${result.migrated} existing image(s) to Cloudinary.`
-      )
+      setMsgType(result.failed.length ? 'error' : 'success')
+      setMsg(result.failed.length
+        ? `Migrated ${result.migrated}; ${result.failed.length} image(s) need attention.`
+        : `Migrated ${result.migrated} existing image(s) to Cloudinary.`)
       await load()
     } catch (e) {
       if (e.message === 'UNAUTH') logout()
-      else setMsg(e.message)
+      else {
+        setMsgType('error')
+        setMsg(e.message)
+      }
     } finally {
       setMigratingImages(false)
     }
@@ -507,42 +533,54 @@ function Products({ token, logout }) {
   const save = async (e) => {
     e.preventDefault()
     try {
-      const uploadedUrl = imageFile ? await uploadProductImage(imageFile, token) : (form.image_url || null)
+      const uploadedUrls = imageFiles.length
+        ? await uploadProductImages(imageFiles, token)
+        : []
+      const imageUrls = [...getProductImages(form), ...uploadedUrls]
       const body = {
         ...form,
         price: Number(form.price),
         stock: Number(form.stock),
-        image_url: uploadedUrl,
+        image_urls: imageUrls,
+        image_url: imageUrls[0] || null,
       }
       await api(editId ? `/api/admin/products/${editId}` : '/api/admin/products', token, {
         method: editId ? 'PUT' : 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       })
+      setMsgType('success')
       setMsg(editId ? 'Product updated ✓' : 'Product added ✓')
+      imagePreviews.slice(getProductImages(form).length).forEach(URL.revokeObjectURL)
       setForm(EMPTY)
-      setImageFile(null)
-      setImagePreview('')
+      setImageFiles([])
+      setImagePreviews([])
       setEditId(null)
       load()
     } catch (e) {
       if (e.message === 'UNAUTH') logout()
-      else setMsg(e.message)
+      else {
+        setMsgType('error')
+        setMsg(e.message)
+      }
     }
   }
 
   const edit = (p) => {
+    imagePreviews.slice(getProductImages(form).length).forEach(URL.revokeObjectURL)
     setEditId(p.id)
     setForm({
       name: p.name,
       description: p.description || '',
       price: p.price,
+      category: DEFAULT_CATEGORIES.includes(p.category) ? p.category : '',
       image_url: p.image_url || '',
+      image_urls: getProductImages(p),
       stock: p.stock,
       is_active: p.is_active,
     })
-    setImageFile(null)
-    setImagePreview(p.image_url || '')
+    setImageFiles([])
+    setImagePreviews(getProductImages(p))
     setMsg('')
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
@@ -557,6 +595,30 @@ function Products({ token, logout }) {
       load()
     } catch (e) {
       if (e.message === 'UNAUTH') logout()
+    }
+  }
+
+  const removeProduct = async (product) => {
+    if (!window.confirm(`Delete "${product.name}" permanently? Past order records will be kept.`)) return
+    setMsg('')
+    try {
+      await api(`/api/admin/products/${product.id}`, token, { method: 'DELETE' })
+      setProducts((current) => current.filter((item) => item.id !== product.id))
+      setMsgType('success')
+      setMsg(`"${product.name}" deleted.`)
+      if (editId === product.id) {
+        imagePreviews.slice(getProductImages(form).length).forEach(URL.revokeObjectURL)
+        setEditId(null)
+        setForm(EMPTY)
+        setImageFiles([])
+        setImagePreviews([])
+      }
+    } catch (e) {
+      if (e.message === 'UNAUTH') logout()
+      else {
+        setMsgType('error')
+        setMsg(e.message)
+      }
     }
   }
 
@@ -578,23 +640,83 @@ function Products({ token, logout }) {
             <input id="product-stock" type="number" min="0" value={form.stock} onChange={set('stock')} />
           </div>
           <div>
-            <label htmlFor="product-image">Product Image</label>
+            <label htmlFor="product-category">Category *</label>
+            <select id="product-category" required value={form.category} onChange={set('category')}>
+              <option value="" disabled>Choose an electronics category</option>
+              {DEFAULT_CATEGORIES.map((category) => <option key={category} value={category}>{category}</option>)}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="product-image">Product Gallery ({imagePreviews.length}/4 images)</label>
             <input
               id="product-image"
               type="file"
+              multiple
               accept="image/jpeg,image/png,image/webp,image/gif"
+              disabled={imagePreviews.length >= 4}
               onChange={(e) => {
-                const file = e.target.files?.[0] || null
-                setImageFile(file)
-                setImagePreview(file ? URL.createObjectURL(file) : (form.image_url || ''))
+                const selectedFiles = Array.from(e.target.files || [])
+                if (imagePreviews.length + selectedFiles.length > 4) {
+                  setMsgType('error')
+                  setMsg(`You can add ${4 - imagePreviews.length} more image(s).`)
+                  e.target.value = ''
+                  return
+                }
+                setImageFiles((current) => [...current, ...selectedFiles])
+                setImagePreviews((current) => [
+                  ...current,
+                  ...selectedFiles.map((file) => URL.createObjectURL(file)),
+                ])
+                setMsg('')
+                e.target.value = ''
               }}
             />
-            {imagePreview && (
-              <img
-                src={imagePreview}
-                alt="Product preview"
-                style={{ width: 120, height: 120, objectFit: 'cover', marginTop: 8, borderRadius: 4 }}
-              />
+            <p className="adm-muted">Add photos now or later; new selections keep the current photos. Save uploads new photos to Cloudinary automatically (Cloudinary credentials must be configured on the backend).</p>
+            <div className="product-gallery-preview">
+              {Array.from({ length: 4 }, (_, index) => imagePreviews[index] ? (
+                <div className="product-gallery-slot" key={`${imagePreviews[index]}-${index}`}>
+                  <img src={imagePreviews[index]} alt={`Product preview ${index + 1}`} />
+                  <button
+                    type="button"
+                    aria-label={`Remove product image ${index + 1}`}
+                    onClick={() => {
+                      const existingCount = getProductImages(form).length
+                      if (index >= existingCount) {
+                        const fileIndex = index - existingCount
+                        URL.revokeObjectURL(imagePreviews[index])
+                        setImageFiles((current) => current.filter((_, itemIndex) => itemIndex !== fileIndex))
+                      } else {
+                        setForm((current) => {
+                          const image_urls = current.image_urls.filter((_, itemIndex) => itemIndex !== index)
+                          return { ...current, image_urls, image_url: image_urls[0] || null }
+                        })
+                      }
+                      setImagePreviews((current) => current.filter((_, itemIndex) => itemIndex !== index))
+                    }}
+                  >
+                    ×
+                  </button>
+                </div>
+              ) : (
+                <div className="product-gallery-slot empty" key={`empty-${index}`} aria-label={`Image slot ${index + 1} available`}>
+                  <span aria-hidden="true">+</span>
+                  <small>Photo {index + 1}</small>
+                </div>
+              ))}
+            </div>
+            {imagePreviews.length > 0 && (
+              <button
+                type="button"
+                className="refresh"
+                onClick={() => {
+                  imagePreviews.slice(getProductImages(form).length).forEach(URL.revokeObjectURL)
+                  setImageFiles([])
+                  setImagePreviews([])
+                  setForm((current) => ({ ...current, image_url: null, image_urls: [] }))
+                }}
+              >
+                Clear all photos
+              </button>
             )}
           </div>
         </div>
@@ -604,10 +726,16 @@ function Products({ token, logout }) {
           <input type="checkbox" checked={form.is_active} onChange={set('is_active')} />
           Visible on website
         </label>
-        {msg && <p className="adm-ok">{msg}</p>}
+        {msg && <p className={msgType === 'error' ? 'adm-error' : 'adm-ok'} role={msgType === 'error' ? 'alert' : 'status'}>{msg}</p>}
         <button className="adm-btn">{editId ? 'UPDATE PRODUCT' : 'ADD PRODUCT'}</button>
         {editId && (
-          <button type="button" className="adm-btn gray" onClick={() => { setEditId(null); setForm(EMPTY); setImageFile(null); setImagePreview('') }}>
+          <button type="button" className="adm-btn gray" onClick={() => {
+            imagePreviews.slice(getProductImages(form).length).forEach(URL.revokeObjectURL)
+            setEditId(null)
+            setForm(EMPTY)
+            setImageFiles([])
+            setImagePreviews([])
+          }}>
             CANCEL
           </button>
         )}
@@ -628,13 +756,14 @@ function Products({ token, logout }) {
       <div className="adm-table-wrap">
         <table className="adm-table">
           <thead>
-            <tr><th>ID</th><th>Name</th><th>Price</th><th>Stock left</th><th>Status</th><th></th></tr>
+            <tr><th>ID</th><th>Name</th><th>Category</th><th>Price</th><th>Stock left</th><th>Status</th><th></th></tr>
           </thead>
           <tbody>
             {products.map((p) => (
               <tr key={p.id}>
                 <td>{p.id}</td>
                 <td>{p.name}</td>
+                <td>{p.category || 'Other'}</td>
                 <td>{money(p.price)}</td>
                 <td>{p.stock}</td>
                 <td>
@@ -646,6 +775,7 @@ function Products({ token, logout }) {
                   <button onClick={() => edit(p)}>Edit</button>
                   <button onClick={() => copyLink(p)}>Copy Link</button>
                   <button onClick={() => toggle(p)}>{p.is_active ? 'Hide' : 'Show'}</button>
+                  <button className="adm-delete" onClick={() => removeProduct(p)}>Delete</button>
                 </td>
               </tr>
             ))}

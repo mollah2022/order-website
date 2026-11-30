@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 340 72" fill="none">
+  <defs>
+    <linearGradient id="green" x1="8" y1="7" x2="58" y2="64" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#39B54A"/>
+      <stop offset="1" stop-color="#087B43"/>
+    </linearGradient>
+    <linearGradient id="red" x1="38" y1="10" x2="64" y2="59" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FF5D4C"/>
+      <stop offset="1" stop-color="#D71920"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="70" height="70" rx="20" fill="#FFFDF8"/>
+  <path d="M12 31 35 10l23 21" stroke="url(#green)" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M20 30v-6h8v6" stroke="#168A45" stroke-width="3" stroke-linejoin="round"/>
+  <path d="M17 35h39l-5 19H22l-5-19Z" fill="url(#green)"/>
+  <path d="m27 37 2 14m9-14v14m9-14-2 14" stroke="#E9FFE9" stroke-linecap="round" stroke-width="2.5"/>
+  <path d="M15 35H9m9 6H8m11 6h-8" stroke="#168A45" stroke-width="3" stroke-linecap="round"/>
+  <circle cx="28" cy="61" r="4" fill="#173B2A"/>
+  <circle cx="48" cy="61" r="4" fill="#173B2A"/>
+  <path d="M49 15c5-5 10-5 13-4-1 6-5 9-12 10" fill="#36A852"/>
+  <text x="84" y="34" fill="#087B43" font-family="Arial,sans-serif" font-size="27" font-weight="800" letter-spacing="-.8">GRAMER</text>
+  <text x="82" y="62" fill="#D71920" font-family="Arial,sans-serif" font-size="27" font-weight="800" letter-spacing="-.8">BAZAR</text>
+  <path d="M84 67h104" stroke="#239348" stroke-width="3" stroke-linecap="round"/>
+  <rect x="198" y="16" width="130" height="42" rx="13" fill="#087B43"/>
+  <rect x="199.5" y="17.5" width="127" height="39" rx="11.5" stroke="#39B54A" stroke-width="3"/>
+  <text x="211" y="44" fill="#fff" font-family="Arial,sans-serif" font-size="14" font-weight="700" letter-spacing=".5">ONLINE STORE</text>
+  <text x="211" y="54" fill="#D9F5DD" font-family="Arial,sans-serif" font-size="7" font-weight="600" letter-spacing="1.2">GOOD THINGS FOR EVERY HOME</text>
+</svg>
