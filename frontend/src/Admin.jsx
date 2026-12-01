@@ -138,6 +138,7 @@ function Dashboard({ token, logout, isDark, toggleTheme }) {
           <button className={tab === 'products' ? 'on' : ''} onClick={() => setTab('products')}>Products</button>
           <button className={tab === 'delivery' ? 'on' : ''} onClick={() => setTab('delivery')}>Delivery Fee</button>
         </nav>
+        <PushNotifications token={token} logout={logout} />
         <button type="button" className="adm-theme-toggle" onClick={toggleTheme} aria-pressed={isDark}>
           {isDark ? '☀️ Light' : '🌙 Dark'}
         </button>
@@ -152,6 +153,133 @@ function Dashboard({ token, logout, isDark, toggleTheme }) {
           <DeliverySettings token={token} logout={logout} />
         )}
       </main>
+    </div>
+  )
+}
+
+function PushNotifications({ token, logout }) {
+  const [registration, setRegistration] = useState(null)
+  const [enabled, setEnabled] = useState(false)
+  const [loading, setLoading] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [publicKey, setPublicKey] = useState('')
+
+  useEffect(() => {
+    let active = true
+    const load = async () => {
+      if (!window.isSecureContext || !('serviceWorker' in navigator) ||
+          !('PushManager' in window) || !('Notification' in window)) {
+        setError('Push notifications require a supported browser and HTTPS.')
+        setLoading(false)
+        return
+      }
+
+      try {
+        const config = await api('/api/admin/push/config', token)
+        if (!config.enabled) {
+          setError('Configure VAPID keys on the backend to enable push notifications.')
+          return
+        }
+        const serviceWorker = await navigator.serviceWorker.register('/service-worker.js')
+        const subscription = await serviceWorker.pushManager.getSubscription()
+        if (subscription) {
+          await api('/api/admin/push/subscriptions', token, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(subscription.toJSON()),
+          })
+        }
+        if (active) {
+          setRegistration(serviceWorker)
+          setPublicKey(config.public_key)
+          setEnabled(Boolean(subscription && Notification.permission === 'granted'))
+          setError('')
+        }
+      } catch (requestError) {
+        if (requestError.message === 'UNAUTH') logout()
+        else if (active) setError(requestError.message)
+      } finally {
+        if (active) setLoading(false)
+      }
+    }
+
+    load()
+    return () => { active = false }
+  }, [token, logout])
+
+  const toggle = async () => {
+    setBusy(true)
+    setError('')
+    try {
+      if (enabled) {
+        const subscription = await registration.pushManager.getSubscription()
+        if (!subscription) {
+          setEnabled(false)
+          throw new Error('This browser subscription is no longer available. Enable notifications again.')
+        }
+        await api('/api/admin/push/subscriptions', token, {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ endpoint: subscription.endpoint }),
+        })
+        await subscription.unsubscribe()
+        setEnabled(false)
+        return
+      }
+
+      const permission = await Notification.requestPermission()
+      if (permission !== 'granted') {
+        throw new Error(permission === 'denied'
+          ? 'Notifications are blocked in this browser. Allow them in site settings to continue.'
+          : 'Notification permission was not granted.')
+      }
+      const paddedKey = publicKey.replace(/-/g, '+').replace(/_/g, '/')
+      const applicationServerKey = Uint8Array.from(
+        atob(paddedKey + '='.repeat((4 - paddedKey.length % 4) % 4)),
+        (character) => character.charCodeAt(0)
+      )
+      const existingSubscription = await registration.pushManager.getSubscription()
+      const newSubscription = existingSubscription || await registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey,
+      })
+      try {
+        await api('/api/admin/push/subscriptions', token, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(newSubscription.toJSON()),
+        })
+      } catch (requestError) {
+        if (!existingSubscription) await newSubscription.unsubscribe()
+        throw requestError
+      }
+      setEnabled(true)
+    } catch (requestError) {
+      if (requestError.message === 'UNAUTH') logout()
+      else setError(requestError.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="adm-push-control">
+      <button
+        type="button"
+        className="adm-push-toggle"
+        onClick={toggle}
+        disabled={loading || busy || !registration}
+        aria-pressed={enabled}
+        title={error || (enabled ? 'Turn off new-order push notifications' : 'Turn on new-order push notifications')}
+      >
+        {loading || busy
+          ? 'Checking notifications...'
+          : enabled
+            ? '🔔 Push on'
+            : '🔕 Enable push'}
+      </button>
+      {error && <span role="alert">{error}</span>}
     </div>
   )
 }

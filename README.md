@@ -25,6 +25,30 @@ and disable or re-enable them. Active areas appear in checkout, and their
 configured fees are included in new order totals.
 Products can be permanently deleted from Admin; existing order records retain
 their saved product name and price.
+The storefront catalog supports search by product name and description,
+multiple selected categories, minimum/maximum price filtering, and sorting by
+featured order, price, name, or newest.
+
+Admin can receive browser push notifications when a new order is placed, even
+when the dashboard is closed. Generate a VAPID key pair once:
+
+```sh
+node --input-type=module <<'JS'
+import { createECDH } from 'node:crypto'
+const keyPair = createECDH('prime256v1')
+keyPair.generateKeys()
+console.log(`VAPID_PUBLIC_KEY=${keyPair.getPublicKey('base64url')}`)
+console.log(`VAPID_PRIVATE_KEY=${keyPair.getPrivateKey('base64url')}`)
+JS
+```
+
+Set those values and a contact address such as `mailto:admin@example.com` as
+`VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, and `VAPID_SUBJECT` in the backend
+environment (`.env` for Docker Compose or the Render service environment).
+Keep the private key secret and use the same key pair for every deployment
+serving the same admin site. After deploying, open Admin over HTTPS and select
+**Enable push**; allow notifications when the browser asks. The browser must
+support Web Push and its OS notification settings must allow notifications.
 
 On an existing database, the backend adds the product category and image gallery
 columns during startup, preserving each existing primary product image.

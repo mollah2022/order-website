@@ -25,7 +25,6 @@ export default function ProductCard({ product, quantity, onOpen, onChange }) {
         <span className="market-card-info">
           <span className="market-category">{getProductCategory(product)}</span>
           <span className="market-name">{product.name}</span>
-          <span className="market-rating" aria-label="New product">★ <span>New</span></span>
           <span className="market-price">{money(product.price)}</span>
           <span className="market-stock">Available to order</span>
         </span>

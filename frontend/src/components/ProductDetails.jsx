@@ -73,7 +73,6 @@ export default function ProductDetails({ product, quantity, onClose, onChange, o
         <div className="details-content">
           <span className="market-category">{getProductCategory(product)}</span>
           <h2 id="product-dialog-title">{product.name}</h2>
-          <div className="details-rating">★ <span>New at Gramer Bazar</span></div>
           <p className="details-price">{money(product.price)}</p>
           <p className="details-description">{product.description || 'A quality product selected for your everyday needs.'}</p>
           <p className="details-stock">✓ Available to order</p>

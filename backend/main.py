@@ -1,8 +1,10 @@
+import json
+import logging
 import os
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import List, Optional
+from typing import Dict, List, Optional
 from urllib.parse import urlparse
 
 import bcrypt
@@ -10,13 +12,15 @@ import cloudinary
 import cloudinary.uploader
 import psycopg2
 from psycopg2.extras import Json, RealDictCursor
-from fastapi import FastAPI, HTTPException, Depends, File, UploadFile
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Depends, File, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from fastapi.staticfiles import StaticFiles
 from jose import jwt, JWTError
 from pydantic import BaseModel, Field, field_validator
+from pywebpush import WebPushException, webpush
 
+logger = logging.getLogger(__name__)
 DB_HOST = os.getenv("DB_HOST", "db")
 DB_NAME = os.getenv("POSTGRES_DB")
 DB_USER = os.getenv("POSTGRES_USER")
@@ -29,6 +33,9 @@ ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "")
 CLOUDINARY_CLOUD_NAME = os.getenv("CLOUDINARY_CLOUD_NAME", "")
 CLOUDINARY_API_KEY = os.getenv("CLOUDINARY_API_KEY", "")
 CLOUDINARY_API_SECRET = os.getenv("CLOUDINARY_API_SECRET", "")
+VAPID_PUBLIC_KEY = os.getenv("VAPID_PUBLIC_KEY", "").strip()
+VAPID_PRIVATE_KEY = os.getenv("VAPID_PRIVATE_KEY", "").strip()
+VAPID_SUBJECT = os.getenv("VAPID_SUBJECT", "").strip()
 FRONTEND_ORIGINS = [
     origin.strip()
     for origin in os.getenv("FRONTEND_ORIGINS", "*").split(",")
@@ -115,6 +122,14 @@ def create_admin():
                name VARCHAR(100) UNIQUE NOT NULL,
                fee NUMERIC(10, 2) NOT NULL CHECK (fee >= 0),
                is_active BOOLEAN NOT NULL DEFAULT TRUE
+           )"""
+    )
+    cur.execute(
+        """CREATE TABLE IF NOT EXISTS push_subscriptions (
+               endpoint TEXT PRIMARY KEY,
+               subscription JSONB NOT NULL,
+               admin_username VARCHAR(50) NOT NULL,
+               created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
            )"""
     )
     cur.execute("ALTER TABLE orders ADD COLUMN IF NOT EXISTS area_name VARCHAR(100)")
@@ -232,6 +247,58 @@ def delivery_areas():
     return areas
 
 
+def send_new_order_notifications(order_id: int, total: float):
+    conn = get_conn()
+    cur = conn.cursor()
+    try:
+        cur.execute("SELECT endpoint, subscription FROM push_subscriptions")
+        subscriptions = cur.fetchall()
+    finally:
+        conn.close()
+
+    if not subscriptions:
+        return
+    if not all((VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, VAPID_SUBJECT)):
+        logger.warning("Push notifications are not configured; order %s was not sent", order_id)
+        return
+
+    payload = json.dumps({
+        "title": "New order received",
+        "body": f"Order #{order_id} · ৳{total:,.2f}",
+        "url": "/admin",
+    })
+    for subscription in subscriptions:
+        try:
+            webpush(
+                subscription_info=subscription["subscription"],
+                data=payload,
+                vapid_private_key=VAPID_PRIVATE_KEY,
+                vapid_claims={"sub": VAPID_SUBJECT},
+            )
+        except WebPushException as exc:
+            status_code = getattr(exc.response, "status_code", None)
+            if status_code in (404, 410):
+                conn = get_conn()
+                cur = conn.cursor()
+                try:
+                    cur.execute(
+                        "DELETE FROM push_subscriptions WHERE endpoint=%s",
+                        (subscription["endpoint"],),
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+            else:
+                logger.warning(
+                    "Push delivery failed for order %s (HTTP %s)",
+                    order_id,
+                    status_code,
+                    exc_info=True,
+                )
+        except Exception:
+            logger.exception("Push delivery failed for order %s", order_id)
+
+
 class Item(BaseModel):
     product_id: int
     quantity: int = Field(ge=1, le=100)
@@ -247,7 +314,7 @@ class OrderIn(BaseModel):
 
 
 @app.post("/api/orders")
-def create_order(order: OrderIn):
+def create_order(order: OrderIn, background_tasks: BackgroundTasks):
     try:
         area_id = int(order.area)
     except ValueError:
@@ -292,6 +359,7 @@ def create_order(order: OrderIn):
                 (order_id, p["id"], p["name"], p["price"], qty),
             )
         conn.commit()
+        background_tasks.add_task(send_new_order_notifications, order_id, total)
         return {"order_id": order_id, "subtotal": subtotal,
                 "delivery_charge": delivery, "total": total}
 
@@ -335,6 +403,95 @@ def admin_orders(status: Optional[str] = None, admin: str = Depends(current_admi
         o["items"] = cur.fetchall()
     conn.close()
     return orders
+
+
+@app.get("/api/admin/push/config")
+def admin_push_config(admin: str = Depends(current_admin)):
+    configured = all((VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, VAPID_SUBJECT))
+    return {
+        "enabled": configured,
+        "public_key": VAPID_PUBLIC_KEY if configured else None,
+    }
+
+
+class PushSubscriptionIn(BaseModel):
+    endpoint: str = Field(min_length=1, max_length=2048)
+    keys: Dict[str, str]
+
+    @field_validator("endpoint")
+    @classmethod
+    def validate_endpoint(cls, value: str) -> str:
+        parsed = urlparse(value)
+        if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+            raise ValueError("Push subscription endpoint must be a valid HTTPS URL")
+        return value
+
+    @field_validator("keys")
+    @classmethod
+    def validate_keys(cls, value: Dict[str, str]) -> Dict[str, str]:
+        if not value.get("p256dh") or not value.get("auth"):
+            raise ValueError("Push subscription must include p256dh and auth keys")
+        return value
+
+
+def require_push_configuration():
+    if not all((VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, VAPID_SUBJECT)):
+        raise HTTPException(
+            503,
+            "Push notifications are not configured. Set VAPID_PUBLIC_KEY, "
+            "VAPID_PRIVATE_KEY, and VAPID_SUBJECT on the backend.",
+        )
+
+
+@app.post("/api/admin/push/subscriptions")
+def save_push_subscription(
+    subscription: PushSubscriptionIn,
+    admin: str = Depends(current_admin),
+):
+    require_push_configuration()
+    conn = get_conn()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """INSERT INTO push_subscriptions (endpoint, subscription, admin_username)
+               VALUES (%s, %s, %s)
+               ON CONFLICT (endpoint) DO UPDATE
+               SET subscription=EXCLUDED.subscription,
+                   admin_username=EXCLUDED.admin_username""",
+            (subscription.endpoint, Json(subscription.model_dump()), admin),
+        )
+        conn.commit()
+        return {"ok": True}
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+class PushSubscriptionDeleteIn(BaseModel):
+    endpoint: str = Field(min_length=1, max_length=2048)
+
+
+@app.delete("/api/admin/push/subscriptions")
+def delete_push_subscription(
+    subscription: PushSubscriptionDeleteIn,
+    admin: str = Depends(current_admin),
+):
+    conn = get_conn()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            "DELETE FROM push_subscriptions WHERE endpoint=%s AND admin_username=%s",
+            (subscription.endpoint, admin),
+        )
+        conn.commit()
+        return {"ok": True}
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
 @app.get("/api/admin/delivery-charges")

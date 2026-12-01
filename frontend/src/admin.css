@@ -126,6 +126,21 @@
 .adm-top nav button:hover, .adm-out:hover { background: rgba(255,255,255,.3); }
 .adm-top nav button.on { background: #fff; color: #bd3b14; box-shadow: 0 2px 8px rgba(96, 38, 17, .14); }
 .adm-out { margin-left: auto; }
+.adm-push-control { display: flex; align-items: center; gap: 8px; }
+.adm-push-control > span { max-width: 220px; color: #fff; font-size: 12px; line-height: 1.35; }
+.adm-push-toggle {
+  min-height: 40px;
+  padding: 8px 12px;
+  border: 1px solid rgba(255,255,255,.35);
+  border-radius: 9px;
+  background: rgba(255,255,255,.18);
+  color: #fff;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.adm-push-toggle:disabled { opacity: .65; cursor: wait; }
 .adm-main { width: min(1120px, 100%); margin: 0 auto; padding: 24px 18px 40px; }
 
 .adm-stats {

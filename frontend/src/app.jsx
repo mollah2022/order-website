@@ -25,10 +25,15 @@ export default function App() {
   const [products, setProducts] = useState([])
   const [deliveryAreas, setDeliveryAreas] = useState([])
   const [productsLoading, setProductsLoading] = useState(true)
+  const [productLoadError, setProductLoadError] = useState('')
   const [areasLoading, setAreasLoading] = useState(true)
   const [qty, setQty] = useState({})
   const [search, setSearch] = useState('')
-  const [category, setCategory] = useState('All products')
+  const [selectedCategory, setSelectedCategory] = useState('')
+  const [searchDescription, setSearchDescription] = useState(true)
+  const [minPrice, setMinPrice] = useState('')
+  const [maxPrice, setMaxPrice] = useState('')
+  const [sortOrder, setSortOrder] = useState('featured')
   const [view, setView] = useState('shop')
   const [activeProduct, setActiveProduct] = useState(null)
   const [form, setForm] = useState({
@@ -49,8 +54,14 @@ export default function App() {
         if (!response.ok) throw new Error('Could not load products.')
         return response.json()
       })
-      .then(setProducts)
-      .catch((requestError) => setLoadError(requestError.message))
+      .then((items) => {
+        setProducts(items)
+        setProductLoadError('')
+      })
+      .catch((requestError) => {
+        setProductLoadError(requestError.message)
+        setLoadError(requestError.message)
+      })
       .finally(() => setProductsLoading(false))
 
     fetch(apiUrl('/api/delivery-areas'))
@@ -86,24 +97,55 @@ export default function App() {
   const total = subtotal + delivery
 
   const categories = useMemo(() => {
-    const assigned = products
-      .map((product) => product.category?.trim())
-      .filter(Boolean)
-    const custom = [...new Set(assigned)]
+    const available = new Set(products.map(getProductCategory))
+    const standard = DEFAULT_CATEGORIES.filter((name) => available.has(name))
+    const custom = [...available]
       .filter((name) =>
         !DEFAULT_CATEGORIES.includes(name) &&
         !NON_ELECTRONICS_CATEGORIES.has(name)
       )
       .sort((left, right) => left.localeCompare(right))
-    return ['All products', ...DEFAULT_CATEGORIES, ...custom]
+    return [...standard, ...custom]
   }, [products])
 
-  const visible = products.filter((product) => {
-    const matchesSearch = product.name.toLowerCase().includes(search.trim().toLowerCase())
-    const matchesCategory =
-      category === 'All products' || getProductCategory(product) === category
-    return matchesSearch && matchesCategory
-  })
+  const visible = useMemo(() => {
+    const query = search.trim().toLocaleLowerCase()
+    const minimum = minPrice === '' ? null : Number(minPrice)
+    const maximum = maxPrice === '' ? null : Number(maxPrice)
+    const filtered = products.filter((product) => {
+      const name = product.name.toLocaleLowerCase()
+      const description = (product.description || '').toLocaleLowerCase()
+      const matchesSearch = !query || name.includes(query) ||
+        (searchDescription && description.includes(query))
+      const matchesCategory = !selectedCategory ||
+        selectedCategory === getProductCategory(product)
+      const price = Number(product.price)
+      const matchesPrice = (minimum === null || price >= minimum) &&
+        (maximum === null || price <= maximum)
+      return matchesSearch && matchesCategory && matchesPrice
+    })
+
+    return filtered.sort((left, right) => {
+      if (sortOrder === 'price-asc') return Number(left.price) - Number(right.price)
+      if (sortOrder === 'price-desc') return Number(right.price) - Number(left.price)
+      if (sortOrder === 'name-asc') return left.name.localeCompare(right.name)
+      if (sortOrder === 'newest') {
+        return new Date(right.created_at || 0).getTime() - new Date(left.created_at || 0).getTime()
+      }
+      return Number(left.id) - Number(right.id)
+    })
+  }, [products, search, searchDescription, selectedCategory, minPrice, maxPrice, sortOrder])
+
+  const categoryHeading = selectedCategory || 'All products'
+
+  const clearFilters = () => {
+    setSearch('')
+    setSelectedCategory('')
+    setSearchDescription(true)
+    setMinPrice('')
+    setMaxPrice('')
+    setSortOrder('featured')
+  }
 
   const setField = (field) => (event) =>
     setForm((current) => ({ ...current, [field]: event.target.value }))
@@ -205,53 +247,41 @@ export default function App() {
           <>
             <section className="market-hero">
               <div className="market-hero-copy">
-                <span className="hero-kicker"><span aria-hidden="true">✦</span> FROM OUR GRAM TO YOUR HOME</span>
-                <h1>ঘরের বাজার<br /><em>এখন হাতের মুঠোয়</em></h1>
-                <p>টিভি, ফ্রিজ, মোবাইল—ঘরের পছন্দের ইলেকট্রনিক্স কিনুন সহজে, নিজের Gramer Bazar থেকে।</p>
+                <span className="hero-kicker"><span aria-hidden="true">✦</span> GRAMER BAZAR · আপনার বিশ্বস্ত অনলাইন বাজার</span>
+                <h1>পছন্দের পণ্য,<br /><em>সহজ কেনাকাটা।</em></h1>
+                <p>ঘরের প্রয়োজনীয় ইলেকট্রনিক্স বেছে নিন নিশ্চিন্তে। অর্ডার করুন সহজে, পেমেন্ট দিন পণ্য হাতে পেয়ে।</p>
                 <button type="button" className="hero-cta" onClick={() => document.getElementById('catalog')?.scrollIntoView({ behavior: 'smooth' })}>
-                  বাজার ঘুরে দেখুন <span aria-hidden="true">→</span>
+                  পণ্য দেখুন <span aria-hidden="true">→</span>
                 </button>
                 <div className="hero-promises">
                   <span><b aria-hidden="true">✓</b> ক্যাশ অন ডেলিভারি</span>
-                  <span><b aria-hidden="true">✓</b> নির্ভরযোগ্য পণ্য</span>
+                  <span><b aria-hidden="true">✓</b> সারা বাংলাদেশে ডেলিভারি</span>
                 </div>
               </div>
-              <div className="market-hero-art" aria-hidden="true">
-                <span className="hero-float-card hero-float-tv"><span>📺</span><b>টিভি</b></span>
-                <span className="hero-float-card hero-float-fridge"><span>🧊</span><b>ফ্রিজ</b></span>
-                <span className="hero-float-card hero-float-mobile"><span>📱</span><b>মোবাইল</b></span>
-                <svg className="village-scene" viewBox="0 0 390 270" role="presentation">
-                  <circle cx="291" cy="59" r="31" fill="#F6C95F" />
-                  <path d="M5 163c51-44 97-47 145-18 50-42 102-49 160-6 28-19 53-18 80-3v91H5v-64Z" fill="#9BCB79" />
-                  <path d="M5 184c58-33 113-20 162 9 60-36 119-35 223 5v38H5v-52Z" fill="#5FA66A" />
-                  <path d="M3 221c67-18 117-8 168 19 70-35 125-38 221-7v30H3v-42Z" fill="#E5BE78" />
-                  <path d="M0 247c64-13 111-8 157 12 50-16 108-17 233-4v15H0v-23Z" fill="#70A95D" />
-                  <path d="M179 246c22-21 25-41 5-64-15-17-12-34 7-49" fill="none" stroke="#F8E7B5" strokeWidth="13" strokeLinecap="round" />
-                  <path d="M61 155V96l47-38 51 38v60H61Z" fill="#F5E8C9" stroke="#9D633A" strokeWidth="3" />
-                  <path d="m51 100 57-48 61 48-10 8-51-39-48 39-9-8Z" fill="#B94E36" />
-                  <path d="M99 155v-37c0-10 17-10 17 0v37" fill="#8C573A" />
-                  <rect x="69" y="106" width="23" height="19" rx="2" fill="#99C9C0" stroke="#fff4dd" strokeWidth="3" />
-                  <rect x="126" y="106" width="22" height="19" rx="2" fill="#99C9C0" stroke="#fff4dd" strokeWidth="3" />
-                  <path d="M75 143h21" stroke="#D7A94F" strokeWidth="4" strokeLinecap="round" />
-                  <path d="M47 164h133" stroke="#8A5B38" strokeWidth="6" strokeLinecap="round" />
-                  <path d="M54 164v15m121-15v15" stroke="#8A5B38" strokeWidth="5" />
-                  <path d="M57 93c-4-29 12-45 32-42 12-24 47-20 53 5 18-3 29 12 26 31-31-10-73-9-111 6Z" fill="#538B49" />
-                  <path d="M51 88c-9-14-4-29 8-34 0-19 21-27 34-17 11-11 30-7 35 6 18-3 31 12 27 28-33-4-68 3-104 17Z" fill="#72A957" />
-                  <rect x="240" y="135" width="101" height="73" rx="5" fill="#FFF1D0" stroke="#9D633A" strokeWidth="3" />
-                  <path d="m231 140 59-42 61 42H231Z" fill="#D95C3F" />
-                  <path d="M249 139h81" stroke="#F4C86A" strokeWidth="8" />
-                  <rect x="256" y="151" width="69" height="22" rx="4" fill="#1C7C4D" />
-                  <text x="290.5" y="166" fill="#fff" fontFamily="Arial,sans-serif" fontSize="10" fontWeight="700" textAnchor="middle">GRAMER BAZAR</text>
-                  <path d="M266 182h48v26h-48z" fill="#B66A3D" />
-                  <path d="M274 188h31m-31 7h31m-31 7h31" stroke="#F4D398" strokeWidth="3" />
-                  <path d="M220 207c-8-28-2-45 14-58m-20 28c-12-16-11-28-2-36m8 16c3-17 12-26 24-28" fill="none" stroke="#397C49" strokeWidth="7" strokeLinecap="round" />
-                  <circle cx="214" cy="139" r="16" fill="#70A957" />
-                  <circle cx="238" cy="143" r="18" fill="#5E9B50" />
-                  <circle cx="218" cy="160" r="16" fill="#7DB35D" />
-                  <path d="M354 203c-3-18 3-30 17-36m-15 17c-10-10-9-20-2-27m0 12c8-12 16-14 25-11" fill="none" stroke="#397C49" strokeWidth="5" strokeLinecap="round" />
-                  <circle cx="352" cy="154" r="12" fill="#76AD55" />
-                  <circle cx="371" cy="160" r="13" fill="#5D984B" />
-                </svg>
+              <div className="market-hero-art" aria-label="Featured products">
+                <div className="hero-art-orbit hero-art-orbit-one" />
+                <div className="hero-art-orbit hero-art-orbit-two" />
+                {products.filter((product) => product.image_url).slice(0, 3).map((product, index) => (
+                  <button
+                    className={`hero-product hero-product-${index + 1}`}
+                    type="button"
+                    key={product.id}
+                    onClick={() => setActiveProduct(product)}
+                    aria-label={`View ${product.name}`}
+                  >
+                    <span className="hero-product-image">
+                      <img src={product.image_url} alt="" />
+                    </span>
+                    <span className="hero-product-info">
+                      <small>{getProductCategory(product)}</small>
+                      <b>{product.name}</b>
+                    </span>
+                  </button>
+                ))}
+                <div className="hero-art-badge">
+                  <span aria-hidden="true">✓</span>
+                  <span><b>সহজ ও নিরাপদ</b><small>ক্যাশ অন ডেলিভারি</small></span>
+                </div>
               </div>
             </section>
 
@@ -262,12 +292,89 @@ export default function App() {
                     <span className="section-eyebrow">FIND YOUR FAVOURITES</span>
                     <h2>Shop by category</h2>
                   </div>
-                  <span className="catalog-count">{products.length} products</span>
+                  <span className="catalog-count">{visible.length} of {products.length} products</span>
                 </div>
-                <CategoryNav categories={categories} selected={category} onSelect={setCategory} />
+                <CategoryNav
+                  categories={categories}
+                  selected={selectedCategory}
+                  onSelect={setSelectedCategory}
+                />
+
+                <section className="catalog-filters" aria-label="Product filters">
+                  <div className="price-range">
+                    <div className="price-range-heading">
+                      <span className="filter-label">Price range</span>
+                      <small>Set your budget</small>
+                    </div>
+                    <div className="price-range-fields">
+                      <label className="price-input">
+                        <span>Min</span>
+                        <span className="price-currency" aria-hidden="true">৳</span>
+                        <input
+                          type="number"
+                          min="0"
+                          step="any"
+                          placeholder="0"
+                          value={minPrice}
+                          onChange={(event) => setMinPrice(event.target.value)}
+                          aria-label="Minimum price"
+                        />
+                      </label>
+                      <span className="range-separator" aria-hidden="true">to</span>
+                      <label className="price-input">
+                        <span>Max</span>
+                        <span className="price-currency" aria-hidden="true">৳</span>
+                        <input
+                          type="number"
+                          min="0"
+                          step="any"
+                          placeholder="Any"
+                          value={maxPrice}
+                          onChange={(event) => setMaxPrice(event.target.value)}
+                          aria-label="Maximum price"
+                        />
+                      </label>
+                    </div>
+                    {minPrice !== '' && maxPrice !== '' && Number(minPrice) > Number(maxPrice) && (
+                      <span className="filter-error" role="alert">Minimum must be less than maximum.</span>
+                    )}
+                  </div>
+
+                  <div className="description-filter">
+                    <span className="filter-label">Search options</span>
+                    <label className="description-search">
+                      <input
+                        type="checkbox"
+                        checked={searchDescription}
+                        onChange={(event) => setSearchDescription(event.target.checked)}
+                      />
+                      Search in descriptions
+                    </label>
+                  </div>
+
+                  <label className="sort-filter">
+                    <span>Sort by</span>
+                    <select value={sortOrder} onChange={(event) => setSortOrder(event.target.value)}>
+                      <option value="featured">Featured</option>
+                      <option value="price-asc">Price: Low to High</option>
+                      <option value="price-desc">Price: High to Low</option>
+                      <option value="name-asc">Name: A to Z</option>
+                      <option value="newest">Newest</option>
+                    </select>
+                  </label>
+
+                  <button
+                    type="button"
+                    className="clear-filters"
+                    onClick={clearFilters}
+                    disabled={!search && !selectedCategory && minPrice === '' && maxPrice === '' && sortOrder === 'featured' && searchDescription}
+                  >
+                    Reset filters
+                  </button>
+                </section>
 
                 <div className="products-heading">
-                  <h2>{category === 'All products' ? 'Picked for you' : category}</h2>
+                  <h2>{categoryHeading === 'All products' ? 'Picked for you' : categoryHeading}</h2>
                   <span>{visible.length} items</span>
                 </div>
                 {productsLoading ? (
@@ -288,12 +395,10 @@ export default function App() {
                   <div className={loadError ? 'catalog-empty catalog-error' : 'catalog-empty'}>
                     <span aria-hidden="true">⌕</span>
                     <p>
-                      {loadError
-                        ? loadError
+                      {productLoadError
+                        ? `${productLoadError} Please refresh the page or try again later.`
                         : products.length
-                        ? category !== 'All products'
-                          ? `No products in ${category} yet.`
-                          : 'No products match your search.'
+                        ? 'No products match these filters.'
                         : 'Products will appear here soon.'}
                     </p>
                   </div>
